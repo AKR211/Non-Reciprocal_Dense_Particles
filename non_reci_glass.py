@@ -1,111 +1,107 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
+from scipy.spatial import cKDTree
 from tqdm import tqdm
+import os
 
-# -----------------------------------------------------------------------
-# Simulation parameters
-# -----------------------------------------------------------------------
-N = 3200                   # number of particles (scale up later)
-PHI = 0.653                 # N/L^2, matches the paper's largest run (N=12800, L=140 sigma)
-SIZE_RATIO = 1.2            # sigma drawn uniformly from [0.8, 1.2], per the Model section
+
+N = 12800                   # number of particles 
+PHI = 0.653                 # density, N/L^2
+SIZE_AVERAGE = 1.0
+SIZE_DIFFERENCE = 0.2       # sigma drawn uniformly from [0.8, 1.2]
 DT = 5e-3                   # integration time step
-MAX_STEP = 0.02             # safety-net displacement clip -- see diagnostic printout below
-FORCE_CAP = 1e4
-N_STEPS = 500
-K = 0.14                    # non-reciprocity amplitude kappa (paper reports kappa_c ~ 0.07)
+Time = 2e1                  # total time steps
+MAX_STEP = 0.02             # safety-net displacement clip
+FORCE_CAP = 1e4             # safety-net force cap
 
-# np.random.seed(0)  # uncomment for a reproducible run
+K = 0.03                    # non-reciprocity amplitude kappa
 
-tick = 0
+# np.random.seed(0)
 
-# --- particle sizes: continuous uniform over [0.8, 1.2], per paper -------
-sigma_small = 0.8
-sigma_large = SIZE_RATIO
+sigma_small = SIZE_AVERAGE - SIZE_DIFFERENCE
+sigma_large = SIZE_AVERAGE + SIZE_DIFFERENCE
 sigma_all = np.random.uniform(sigma_small, sigma_large, size=N)
+#sigma_all = np.array([1.0]*N)
+R_CUTOFF_MAX = 2 ** (1 / 6) * sigma_all.max()
 
-# pairwise contact diameter sigma_ij = (sigma_i + sigma_j) / 2
-SIGMA_IJ = 0.5 * (sigma_all[:, None] + sigma_all[None, :])
-
-# --- box size from N/L^2 = PHI (matches how the paper reports density) ---
 L = np.sqrt(N / PHI)
+N_STEPS = int(Time//DT)
 
+# orientations are permanently frozen and evenly spaced
+theta_all = np.arange(N) * (2 * np.pi / N)
 
-class particle:
-    def __init__(self, id, x, y, sigma, theta):
-        self.id = id
-        self.x = x
-        self.y = y
-        self.sigma = sigma
-        self.theta = theta
+posx = None
+posy = None
 
 
 def setup():
-    global particles, tick
-    # orientations are permanently frozen and evenly spaced, per paper
-    thetas = np.arange(N) * (2 * np.pi / N)
-    particles = [particle(i, np.random.rand() * L, np.random.rand() * L, sigma_all[i], thetas[i])
-                 for i in range(N)]
-    tick = 0
+    global posx, posy
+    posx = np.random.rand(N) * L
+    posy = np.random.rand(N) * L
 
 
-def wca(x_diff, y_diff, ang):
-    r = np.sqrt(x_diff ** 2 + y_diff ** 2)
-    r[r == 0] = np.inf
-    r_cutoff = 2 ** (1 / 6) * SIGMA_IJ
-    mask = r < r_cutoff
+def compute_forces(posx, posy):
+    
+    pos = np.column_stack([posx % L, posy % L])
+    tree = cKDTree(pos, boxsize=[L, L])
+    pairs = tree.query_pairs(r=R_CUTOFF_MAX, output_type='ndarray')
+    i_idx, j_idx = pairs[:, 0], pairs[:, 1]
 
-    s6 = SIGMA_IJ ** 6
+    dx = pos[i_idx, 0] - pos[j_idx, 0]
+    dy = pos[i_idx, 1] - pos[j_idx, 1]
+    dx -= L * np.round(dx / L)
+    dy -= L * np.round(dy / L)
+    r = np.sqrt(dx ** 2 + dy ** 2)
+
+    sigma_ij = 0.5 * (sigma_all[i_idx] + sigma_all[j_idx])
+    r_cut = (2 ** (1 / 6)) * sigma_ij
+    mask = r < r_cut
+    i_idx, j_idx = i_idx[mask], j_idx[mask]
+    dx, dy, r, sigma_ij = dx[mask], dy[mask], r[mask], sigma_ij[mask]
+
+    s6 = sigma_ij ** 6
     s12 = s6 ** 2
-    force_magnitude = np.zeros_like(r)
-    force_magnitude[mask] = 24 * (2 * s12[mask] * r[mask] ** -13 - s6[mask] * r[mask] ** -7)
-    force_magnitude = np.clip(force_magnitude, -FORCE_CAP, FORCE_CAP)
+    fmag = 24 * (2 * s12 * (r ** -13) - s6 * (r ** -7))
+    fmag = np.clip(fmag, -FORCE_CAP, FORCE_CAP)
 
-    # cos(alpha_ij) = (r_ji . u_i) / r_ij, using particle i's OWN orientation (Eq. 2).
-    # r_ji = r_j - r_i = -(x_diff[i,j], y_diff[i,j]) since x_diff[i,j] = x_i - x_j.
-    cos_i = np.cos(ang)[:, None]
-    sin_i = np.sin(ang)[:, None]
-    cos_alpha = -(x_diff * cos_i + y_diff * sin_i) / r
-    mod = 1 + K * cos_alpha   # signed -- no abs(); this is what makes it non-reciprocal (Eq. 3)
+    theta_i = theta_all[i_idx]
+    theta_j = theta_all[j_idx]
+    cos_alpha_ij = -(dx * np.cos(theta_i) + dy * np.sin(theta_i)) / r   
+    cos_alpha_ji =  (dx * np.cos(theta_j) + dy * np.sin(theta_j)) / r
+    mod_ij = 1 + K * cos_alpha_ij
+    mod_ji = 1 + K * cos_alpha_ji
 
-    fx = force_magnitude * (x_diff / r) * mod
-    fy = force_magnitude * (y_diff / r) * mod
+    Fix = fmag * (dx / r) * mod_ij
+    Fiy = fmag * (dy / r) * mod_ij
+    Fjx = fmag * (-dx / r) * mod_ji
+    Fjy = fmag * (-dy / r) * mod_ji
+
+    fx = (np.bincount(i_idx, weights=Fix, minlength=N) +
+          np.bincount(j_idx, weights=Fjx, minlength=N))
+    fy = (np.bincount(i_idx, weights=Fiy, minlength=N) +
+          np.bincount(j_idx, weights=Fjy, minlength=N))
     return fx, fy
 
 
 def go():
-    global tick
-    tick += 1
+    global posx, posy
 
-    posx = np.array([p.x for p in particles])
-    posy = np.array([p.y for p in particles])
-    ang = np.array([p.theta for p in particles])
-
-    x_diff = np.subtract.outer(posx, posx)
-    y_diff = np.subtract.outer(posy, posy)
-    x_diff -= L * np.round(x_diff / L)
-    y_diff -= L * np.round(y_diff / L)
-
-    fx, fy = wca(x_diff, y_diff, ang)
-
-    fx_i = np.clip(fx.sum(axis=1), -FORCE_CAP, FORCE_CAP)
-    fy_i = np.clip(fy.sum(axis=1), -FORCE_CAP, FORCE_CAP)
+    fx_i, fy_i = compute_forces(posx, posy)
+    fx_i = np.clip(fx_i, -FORCE_CAP, FORCE_CAP)
+    fy_i = np.clip(fy_i, -FORCE_CAP, FORCE_CAP)
 
     dx = DT * fx_i
     dy = DT * fy_i
     step = np.sqrt(dx ** 2 + dy ** 2)
-    clipped_fraction = np.mean(step > MAX_STEP)  # diagnostic: real clip rate (excludes the
-                                                   # zero-force divide-by-zero guard below,
-                                                   # which affects no actual displacement)
+    clipped_fraction = np.mean(step > MAX_STEP)
     scale = np.minimum(1.0, MAX_STEP / np.where(step == 0, 1, step))
     dx *= scale
     dy *= scale
 
-    for i, p in enumerate(particles):
-        p.x = (p.x + dx[i]) % L
-        p.y = (p.y + dy[i]) % L
+    posx = (posx + dx) % L
+    posy = (posy + dy) % L
 
-    # --- velocity in the center-of-mass frame, per paper ---
     vx = dx / DT
     vy = dy / DT
     vx = vx - vx.mean()
@@ -113,7 +109,7 @@ def go():
     ms_velocity = np.mean(vx ** 2 + vy ** 2)
 
     mean_force = np.sqrt(fx_i ** 2 + fy_i ** 2).mean()
-    return particles, mean_force, ms_velocity, clipped_fraction
+    return mean_force, ms_velocity, clipped_fraction
 
 
 def run():
@@ -121,25 +117,49 @@ def run():
     frames = []
     velocities = []
     clip_fractions = []
-    for step_i in tqdm(range(N_STEPS)):
-        parts, mean_force, ms_velocity, clipped_fraction = go()
-        frames.append([[p.x, p.y] for p in parts])
-        velocities.append(ms_velocity)
-        clip_fractions.append(clipped_fraction)
 
-    print(f"mean fraction of particles hitting MAX_STEP clip per step: {np.mean(clip_fractions):.4f}")
+    colors = np.where(sigma_all > 1.0, 'tab:blue', 'tab:orange')
+    sizes = (sigma_all * 15) ** 2
+
+
+    for step_i in tqdm(range(N_STEPS)):
+        mean_force, ms_velocity, clipped_fraction = go()
+        if not step_i%10:
+            frame = np.column_stack([posx, posy])
+            frames.append(frame)
+            velocities.append(ms_velocity)
+            clip_fractions.append(clipped_fraction)
+
+            plt.figure(figsize=(15, 15))
+
+            plt.scatter(frame[:, 0], frame[:, 1], c=colors, s=sizes / 20)
+            plt.xlim(0, L)
+            plt.ylim(0, L)
+            plt.gca().set_aspect('equal')
+            plt.title(f"step {step_i * DT :.3f}", fontsize=20)
+            try:
+                plt.savefig(f'frames/{step_i}.png')
+            except FileNotFoundError:
+                os.mkdir('frames')
+                plt.savefig(f'frames/{step_i}.png')
+            plt.close()
+
+    #print(f"mean fraction of particles hitting MAX_STEP clip per step: {np.mean(clip_fractions):.4f}")
     return frames, velocities
 
 
 if __name__ == "__main__":
     frames, velocities = run()
-    frames = np.array(frames)
+    #frames = np.array(frames)
     velocities = np.array(velocities)
 
+    '''   
     colors = np.where(sigma_all > 1.0, 'tab:blue', 'tab:orange')
     sizes = (sigma_all * 15) ** 2
 
     fig = plt.figure()
+
+    #frames = frames[::int(1/DT)]
 
     def animate(i):
         plt.clf()
@@ -149,11 +169,12 @@ if __name__ == "__main__":
         plt.gca().set_aspect('equal')
         plt.title(f"step {i}")
 
-    ani = FuncAnimation(fig, animate, frames=len(frames), interval=20)
+    ani = FuncAnimation(fig, animate, frames=len(frames), interval=0)
     plt.show()
+    '''
 
     plt.plot(velocities)
     plt.yscale('log')
     plt.xlabel('step')
-    plt.ylabel(r'$|v|^2$ (COM frame)')
+    plt.ylabel(r'$|v|^2$')
     plt.show()
