@@ -7,7 +7,7 @@ import os
 
 
 N = 12800                   # number of particles 
-PHI = 0.840                 # density, N/L^2
+PHI = 0.653                 # density, N/L^2
 SIZE_AVERAGE = 1.0
 SIZE_DIFFERENCE = 0.2       # sigma drawn uniformly from [0.8, 1.2]
 DT = 5e-3                   # integration time step
