@@ -7,15 +7,15 @@ import os
 
 
 N = 12800                   # number of particles 
-PHI = 0.653                 # density, N/L^2
+PHI = 0.840                 # density, N/L^2
 SIZE_AVERAGE = 1.0
 SIZE_DIFFERENCE = 0.2       # sigma drawn uniformly from [0.8, 1.2]
 DT = 5e-3                   # integration time step
-Time = 2e1                  # total time steps
+Time = 2e2                  # total time steps
 MAX_STEP = 0.02             # safety-net displacement clip
 FORCE_CAP = 1e4             # safety-net force cap
 
-K = 0.03                    # non-reciprocity amplitude kappa
+K = 0.12                    # non-reciprocity amplitude kappa
 
 # np.random.seed(0)
 
@@ -41,7 +41,7 @@ def setup():
     posy = np.random.rand(N) * L
 
 
-def compute_forces(posx, posy):
+def compute_forces(posx, posy, K):
     
     pos = np.column_stack([posx % L, posy % L])
     tree = cKDTree(pos, boxsize=[L, L])
@@ -84,10 +84,10 @@ def compute_forces(posx, posy):
     return fx, fy
 
 
-def go():
+def go(K):
     global posx, posy
 
-    fx_i, fy_i = compute_forces(posx, posy)
+    fx_i, fy_i = compute_forces(posx, posy, K)
     fx_i = np.clip(fx_i, -FORCE_CAP, FORCE_CAP)
     fy_i = np.clip(fy_i, -FORCE_CAP, FORCE_CAP)
 
@@ -112,7 +112,7 @@ def go():
     return mean_force, ms_velocity, clipped_fraction
 
 
-def run():
+def run(K):
     setup()
     frames = []
     velocities = []
@@ -123,13 +123,14 @@ def run():
 
 
     for step_i in tqdm(range(N_STEPS)):
-        mean_force, ms_velocity, clipped_fraction = go()
+        mean_force, ms_velocity, clipped_fraction = go(K)
         if not step_i%10:
-            frame = np.column_stack([posx, posy])
-            frames.append(frame)
+            #frame = np.column_stack([posx, posy])
+            #frames.append(frame)
             velocities.append(ms_velocity)
             clip_fractions.append(clipped_fraction)
 
+            '''
             plt.figure(figsize=(15, 15))
 
             plt.scatter(frame[:, 0], frame[:, 1], c=colors, s=sizes / 20)
@@ -143,13 +144,14 @@ def run():
                 os.mkdir('frames')
                 plt.savefig(f'frames/{step_i}.png')
             plt.close()
+            '''
 
     #print(f"mean fraction of particles hitting MAX_STEP clip per step: {np.mean(clip_fractions):.4f}")
     return frames, velocities
 
 
 if __name__ == "__main__":
-    frames, velocities = run()
+    frames, velocities = run(K)
     #frames = np.array(frames)
     velocities = np.array(velocities)
 
