@@ -3,15 +3,13 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from scipy.spatial import cKDTree
 from tqdm import tqdm
-import os
-
 
 N = 12800                   # number of particles 
 PHI = 0.653                 # density, N/L^2
 SIZE_AVERAGE = 1.0
 SIZE_DIFFERENCE = 0.2       # sigma drawn uniformly from [0.8, 1.2]
 DT = 5e-3                   # integration time step
-Time = 2e2                  # total time steps
+Time = 2e3                  # total time steps
 MAX_STEP = 0.02             # safety-net displacement clip
 FORCE_CAP = 1e4             # safety-net force cap
 
@@ -118,8 +116,8 @@ def run(K):
     velocities = []
     clip_fractions = []
 
-    colors = np.where(sigma_all > 1.0, 'tab:blue', 'tab:orange')
-    sizes = (sigma_all * 15) ** 2
+    #colors = np.where(sigma_all > 1.0, 'tab:blue', 'tab:orange')
+    #sizes = (sigma_all * 15) ** 2
 
 
     for step_i in tqdm(range(N_STEPS)):
